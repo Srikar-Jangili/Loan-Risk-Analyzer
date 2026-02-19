@@ -1,1 +1,2 @@
-# Loan-Risk-Analyzer
+Loan Risk Analyzer
+Developed an automated underwriting API using n8n that processes loan applications via webhook, validates applicant data, calculates financial risk metrics (DTI, EMI burden), and applies rule-based credit decision logic. The system generates a risk score (0–100), suggests APR rates, and categorizes applications as APPROVE, REVIEW, or REJECT based on credit score, employment stability, repayment capacity, KYC status, and prior defaults. Applications requiring manual review automatically trigger email notifications, enabling faster, policy-driven, and partially autonomous loan decisioning without manual underwriting effort.

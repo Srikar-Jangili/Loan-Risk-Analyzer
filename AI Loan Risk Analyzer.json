@@ -1,0 +1,271 @@
+{
+  "name": "AI Loan Risk Analyzer",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "loan/underwrite",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "97be9cd8-615a-45a5-9202-90c30b93fb63",
+      "name": "INBOUND – Loan Application Webhook",
+      "webhookId": "ea0bce8a-e861-4e22-a842-63c12c224b2d"
+    },
+    {
+      "parameters": {
+        "jsCode": "const a = $input.first().json.body;\n\nconst required = [\n  \"applicantId\",\"age\",\"monthlyIncome\",\"employmentType\",\n  \"employmentMonths\",\"creditScore\",\"existingEMIs\",\n  \"requestedLoanAmount\",\"tenureMonths\",\n  \"hasPriorDefaults\",\"kycVerified\"\n];\n\nconst missing = required.filter(k => a[k] === undefined || a[k] === null || a[k] === \"\");\n\nconst typeErrors = [];\nif (a.age !== undefined && Number.isNaN(Number(a.age))) typeErrors.push(\"age must be number\");\nif (a.monthlyIncome !== undefined && Number.isNaN(Number(a.monthlyIncome))) typeErrors.push(\"monthlyIncome must be number\");\nif (a.creditScore !== undefined && Number.isNaN(Number(a.creditScore))) typeErrors.push(\"creditScore must be number\");\nif (a.existingEMIs !== undefined && Number.isNaN(Number(a.existingEMIs))) typeErrors.push(\"existingEMIs must be number\");\nif (a.requestedLoanAmount !== undefined && Number.isNaN(Number(a.requestedLoanAmount))) typeErrors.push(\"requestedLoanAmount must be number\");\nif (a.tenureMonths !== undefined && Number.isNaN(Number(a.tenureMonths))) typeErrors.push(\"tenureMonths must be number\");\n\nreturn [\n  {\n    json: {\n      ...a,\n      _validation: {\n        isValid: missing.length === 0 && typeErrors.length === 0,\n        missing,\n        typeErrors\n      }\n    }\n  }\n];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        208,
+        0
+      ],
+      "id": "34b32826-feb6-4acf-a3dc-6f9588926a82",
+      "name": "VALIDATE – Required Fields & Types"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "55e8b221-d20d-4156-a5fa-df19d5ed56d9",
+              "leftValue": "={{$json._validation.isValid}}",
+              "rightValue": "true",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        416,
+        0
+      ],
+      "id": "36b4dc68-c7a9-4ab8-b8f5-ea30c148929d",
+      "name": "If"
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json;\nconst a = input.body ?? input;   \nreturn [\n  {\n    json: {\n      applicantId: a.applicantId ?? null,\n      decisionId: `UW-${Date.now()}`,\n      status: \"INVALID_REQUEST\",\n      decision: \"REVIEW\",\n      riskScore: 0,\n      rateAPR: null,\n      metrics: {},\n      reasons: [\n        ...(a._validation?.missing?.length\n          ? [`Missing fields: ${a._validation.missing.join(\", \")}`]\n          : []),\n        ...(a._validation?.typeErrors?.length\n          ? [`Type errors: ${a._validation.typeErrors.join(\"; \")}`]\n          : [])\n      ],\n      missingDocs: a._validation?.missing ?? [],\n      createdAt: new Date().toISOString()\n    }\n  }\n];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        640,
+        80
+      ],
+      "id": "a1e60e47-559c-4e48-8b36-d6381d350841",
+      "name": "Invalid Request Response"
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json;\nconst a = input.body ?? input;\n\nfunction clamp(n, min, max) {\n  return Math.max(min, Math.min(max, n));\n}\n\nconst monthlyIncome = Number(a.monthlyIncome);\nconst existingEMIs = Number(a.existingEMIs);\nconst requested = Number(a.requestedLoanAmount);\nconst tenure = Number(a.tenureMonths);\n\n// EMI estimate (assume monthly rate 1.25% ~ 15% APR)\nconst r = 0.0125;\nconst pow = Math.pow(1 + r, tenure);\nconst estimatedNewEmi = Math.round((requested * r * pow) / (pow - 1));\n\nconst dti = monthlyIncome > 0 ? existingEMIs / monthlyIncome : 1;\nconst totalEmiBurden = existingEMIs + estimatedNewEmi;\n\n// --- decision rules ---\nlet decision = \"APPROVE\";\nconst reasons = [];\n\n// Hard rejects\nif (a.age < 21 || a.age > 60) {\n  decision = \"REJECT\";\n  reasons.push(`Age not eligible (${a.age})`);\n}\nif (a.creditScore < 600) {\n  decision = \"REJECT\";\n  reasons.push(`Credit score too low (${a.creditScore})`);\n}\nif (a.hasPriorDefaults === true) {\n  decision = \"REJECT\";\n  reasons.push(\"Prior defaults found\");\n}\nif (a.kycVerified === false) {\n  decision = \"REJECT\";\n  reasons.push(\"KYC not verified\");\n}\n\n// Review rules (only if not rejected)\nif (decision !== \"REJECT\") {\n  if (a.creditScore >= 600 && a.creditScore <= 679) {\n    decision = \"REVIEW\";\n    reasons.push(`Borderline credit score (${a.creditScore})`);\n  }\n  if (dti > 0.45) {\n    decision = \"REVIEW\";\n    reasons.push(`High DTI (${dti.toFixed(2)})`);\n  }\n  if (a.employmentMonths < 12) {\n    decision = \"REVIEW\";\n    reasons.push(`Low employment stability (${a.employmentMonths} months)`);\n  }\n}\n\n// --- risk score (0–100) ---\nlet riskScore = 100;\n\n// Credit score penalty\nif (a.creditScore >= 780) riskScore -= 0;\nelse if (a.creditScore >= 740) riskScore -= 5;\nelse if (a.creditScore >= 700) riskScore -= 12;\nelse if (a.creditScore >= 680) riskScore -= 20;\nelse if (a.creditScore >= 650) riskScore -= 30;\nelse if (a.creditScore >= 600) riskScore -= 45;\nelse riskScore -= 70;\n\n// DTI penalty\nif (dti <= 0.20) riskScore -= 0;\nelse if (dti <= 0.30) riskScore -= 8;\nelse if (dti <= 0.40) riskScore -= 18;\nelse if (dti <= 0.45) riskScore -= 28;\nelse riskScore -= 45;\n\n// Employment penalty\nif (a.employmentMonths >= 36) riskScore -= 0;\nelse if (a.employmentMonths >= 24) riskScore -= 5;\nelse if (a.employmentMonths >= 12) riskScore -= 12;\nelse riskScore -= 25;\n\n// Employment type slight penalty\nif (String(a.employmentType).toUpperCase() === \"SELF_EMPLOYED\") riskScore -= 5;\n\n// Extra penalties (important!)\nif (a.hasPriorDefaults === true) riskScore -= 40;\nif (a.kycVerified === false) riskScore -= 40;\n\nriskScore = clamp(Math.round(riskScore), 0, 100);\n\n// Force risk score low for hard reject scenarios (so you don’t see 75 for REJECT)\nif (decision === \"REJECT\") {\n  riskScore = Math.min(riskScore, 20);\n}\n\n// --- APR suggestion ---\nlet rateAPR = null;\nif (decision !== \"REJECT\") {\n  if (riskScore >= 85) rateAPR = 12.5;\n  else if (riskScore >= 70) rateAPR = 16.5;\n  else if (riskScore >= 55) rateAPR = 23.0;\n  else rateAPR = 29.0;\n}\n\n// Default positive reasons for APPROVE only\nif (decision === \"APPROVE\" && reasons.length === 0) {\n  reasons.push(`Good credit score (${a.creditScore})`);\n  reasons.push(`DTI within range (${dti.toFixed(2)})`);\n  reasons.push(`Employment stability (${a.employmentMonths} months)`);\n}\n\n// If REVIEW and no reasons (safety)\nif (decision === \"REVIEW\" && reasons.length === 0) {\n  reasons.push(\"Manual review required per policy\");\n}\n\nreturn [\n  {\n    json: {\n      applicantId: a.applicantId ?? null,\n      decisionId: `UW-${a.applicantId ?? \"NA\"}-${Date.now()}`,\n      status: \"OK\",\n      decision,\n      riskScore,\n      rateAPR,\n      metrics: {\n        dti: Number(dti.toFixed(2)),\n        estimatedNewEmi,\n        totalEmiBurden\n      },\n      reasons,\n      createdAt: new Date().toISOString()\n    }\n  }\n];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        624,
+        -96
+      ],
+      "id": "d1bf002d-c768-433f-8e1b-a914faea8c1d",
+      "name": "Risk Scoring & Underwriting Engine"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "b5694006-d8cb-4e87-9ffb-60b8d4baf07e",
+              "leftValue": "={{$json.decision}}",
+              "rightValue": "REVIEW",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        880,
+        -96
+      ],
+      "id": "aaf831b0-f3ef-432e-85c3-6c88d74b749f",
+      "name": "If1"
+    },
+    {
+      "parameters": {
+        "sendTo": "srikar.jangili@prowesssoft.com",
+        "subject": "=⚠️ Manual Review Required – {{ $json.applicantId }}\n",
+        "message": "=<h2>⚠️ Loan Application Requires Manual Review</h2>\n\n<p><strong>Applicant ID:</strong> {{ $json.applicantId }}</p>\n<p><strong>Decision:</strong> {{ $json.decision }}</p>\n<p><strong>Risk Score:</strong> {{ $json.riskScore }}</p>\n\n<hr>\n\n<h3>Financial Metrics</h3>\n<ul>\n  <li><strong>DTI:</strong> {{ $json.metrics.dti }}</li>\n  <li><strong>Estimated New EMI:</strong> ₹{{ $json.metrics.estimatedNewEmi }}</li>\n  <li><strong>Total EMI Burden:</strong> ₹{{ $json.metrics.totalEmiBurden }}</li>\n</ul>\n\n<h3>Reasons for Review</h3>\n<ul>\n  {{ $json.reasons.map(r => `<li>${r}</li>`).join('') }}\n</ul>\n\n<hr>\n\n<p style=\"font-size:12px;color:gray;\">\nThis email was generated automatically by the AI Loan Risk Underwriting Engine (n8n).\n</p>\n",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        1088,
+        -112
+      ],
+      "id": "885109e7-f8fa-4a6f-8024-b1ff53b862c3",
+      "name": "Send a message",
+      "webhookId": "5793befa-d3ce-461d-aec1-45e4f94ff17b",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "vhzXHELxFXNRjVq9",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1088,
+        80
+      ],
+      "id": "43f6236b-71ee-4984-b34c-8207aeb63826",
+      "name": "Respond to Webhook"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "INBOUND – Loan Application Webhook": {
+      "main": [
+        [
+          {
+            "node": "VALIDATE – Required Fields & Types",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VALIDATE – Required Fields & Types": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "Risk Scoring & Underwriting Engine",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Invalid Request Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Risk Scoring & Underwriting Engine": {
+      "main": [
+        [
+          {
+            "node": "If1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If1": {
+      "main": [
+        [
+          {
+            "node": "Send a message",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send a message": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Invalid Request Response": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "9011d548-605a-4cd6-8645-2c3abcf67a34",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "1c8789396f1ef2adcbd3af897adfbd8425dc266919b3a930ba5c899a90504583"
+  },
+  "id": "srZ5kKWWXmZkw8wm",
+  "tags": []
+}
